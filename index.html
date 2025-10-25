@@ -1,205 +1,177 @@
 <!doctype html>
 <html lang="mr">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>🗳️ Voter Slip Printer — Family Search</title>
-  <link rel="manifest" href="manifest.json" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.3.2/papaparse.min.js"></script>
-  <style>
-    body { font-family: 'Noto Sans Devanagari', system-ui, sans-serif; background: #f8fafc; }
-    .card { background: white; border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.05); padding: 18px; }
-    .thermal-slip { max-width: 320px; background: #fff; padding:10px; margin:6px auto; border-radius:6px; font-size:13px; line-height:1.2; box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
-    .thermal-slip p { margin:3px 0; }
-    @media print {
-      .no-print { display:none!important; }
-      .thermal-slip { width:58mm; font-size:12px; padding:4mm; border:none; box-shadow:none; margin:0; }
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>🗳️ मतदार स्लिप — Thermal Printer</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.3.2/papaparse.min.js"></script>
+<style>
+  body{font-family:'Noto Sans Devanagari',sans-serif;background:#f8fafc;}
+  .card{background:white;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.05);padding:18px;}
+  canvas{display:none;}
+</style>
 </head>
 <body class="flex flex-col items-center p-6">
-  <div class="w-full max-w-2xl card">
-    <div class="flex items-center justify-between mb-3">
-      <h1 class="text-xl font-bold text-indigo-700">🗳️ मतदार स्लिप — Family Wise</h1>
-      <span class="text-sm text-gray-500">Offline PWA</span>
-    </div>
 
-    <!-- Search controls -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 no-print">
-      <input id="searchBox" class="col-span-2 border rounded-lg px-3 py-2" placeholder="कार्ड क्र / मतदाराचे नाव / घर क्र" />
-      <button onclick="searchVoter()" class="bg-indigo-600 text-white px-4 py-2 rounded-lg">शोधा</button>
-      <button onclick="showFamilySearch()" class="bg-blue-600 text-white px-4 py-2 rounded-lg col-span-3">👨‍👩‍👧‍👦 Family Search</button>
-    </div>
+<div class="w-full max-w-2xl card">
+  <h1 class="text-xl font-bold text-indigo-700 mb-3">🗳️ मतदार स्लिप</h1>
 
-    <div id="resultArea" class="mt-4"></div>
-
-    <div class="no-print mt-4 flex flex-wrap gap-2">
-      <button onclick="printVisibleSlips()" class="bg-green-600 text-white px-3 py-2 rounded-lg flex-1">🖨️ Test Print</button>
-      <button onclick="connectSerial()" class="bg-gray-700 text-white px-3 py-2 rounded-lg flex-1">🔌 Connect Printer</button>
-      <button onclick="printFamilySerial()" class="bg-indigo-700 text-white px-3 py-2 rounded-lg flex-1">⚡ Print Family (Serial)</button>
-    </div>
-
-    <p class="text-xs text-gray-500 mt-3">Header image/text configured inside code. Place <code>header.png</code> in folder.</p>
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-3 no-print">
+    <input id="searchBox" class="col-span-2 border rounded-lg px-3 py-2" placeholder="कार्ड क्र / नाव / घर क्र">
+    <button onclick="searchVoter()" class="bg-indigo-600 text-white px-4 py-2 rounded-lg">शोधा</button>
   </div>
 
-  <div id="printContainer" style="display:none;"></div>
+  <div id="resultArea" class="mt-4 text-sm"></div>
+
+  <div class="no-print mt-4 flex flex-wrap gap-2">
+    <button onclick="connectSerial()" class="bg-gray-700 text-white px-3 py-2 rounded-lg flex-1">🔌 Connect Printer</button>
+    <button onclick="printSlipImage()" class="bg-green-600 text-white px-3 py-2 rounded-lg flex-1">🖨️ Print</button>
+  </div>
+</div>
+
+<canvas id="slipCanvas" width="384" height="600"></canvas>
 
 <script>
-const headerImagePath = "header.png";
-const headerText = "Election Commission of Maharashtra";
-const footerText = "Your Vote is Your Right";
+let voters=[],columnMap={},port=null,writer=null,lastVoter=null;
 
-let voters = [];
-let columnMap = {};
-let port = null, writer = null;
-
-const CANDIDATE_COLUMNS = {
-  card: ['कार्ड क्र','Card'],
-  name: ['मतदाराचे नाव','Name'],
-  gender: ['लिंग','Gender'],
-  age: ['वय','Age'],
-  address: ['पत्ता','Address'],
-  center: ['मतदान केंद्र','Center'],
-  house: ['घर क्र','घर क्रमांक','घर नं','House']
+const COLUMNS={
+  card:['कार्ड क्र','Card'],
+  name:['मतदाराचे नाव','Name'],
+  gender:['लिंग','Gender'],
+  age:['वय','Age'],
+  address:['पत्ता','Address'],
+  center:['मतदान केंद्र','Center'],
+  house:['घर क्र','House']
 };
 
-function esc(s){ return s ? String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])) : ''; }
-
+// Load CSV
 fetch('voters.csv').then(r=>r.text()).then(t=>{
-  const p = Papa.parse(t,{header:true,skipEmptyLines:true}).data;
-  voters = p;
-  detectColumns(p);
-  console.log("Loaded",voters.length,"rows");
+  voters=Papa.parse(t,{header:true,skipEmptyLines:true}).data;
+  detectCols(voters);
 });
 
-function detectColumns(rows){
-  const headers = Object.keys(rows[0]||{});
-  const lheaders = headers.map(h=>h.toLowerCase());
-  for(const key in CANDIDATE_COLUMNS){
-    for(const cand of CANDIDATE_COLUMNS[key]){
-      const idx = lheaders.indexOf(cand.toLowerCase());
-      if(idx>=0){ columnMap[key]=headers[idx]; break; }
+function detectCols(rows){
+  const h=Object.keys(rows[0]||{});const l=h.map(x=>x.toLowerCase());
+  for(const key in COLUMNS){
+    for(const cand of COLUMNS[key]){
+      const i=l.indexOf(cand.toLowerCase());
+      if(i>=0){columnMap[key]=h[i];break;}
     }
   }
 }
 
-function headerBlockHTML(){
-  return `
-    <div style="text-align:center;margin-bottom:4px;">
-      <img src="${headerImagePath}" alt="${headerText}" style="max-width:100%;height:auto;margin:0 auto 2px;display:block;" onerror="this.style.display='none'">
-      <div style="font-weight:700;font-size:12px;color:#111">${headerText}</div>
-    </div>`;
-}
-
-function renderSlip(row){
-  const g = k => esc(columnMap[k]?row[columnMap[k]]:'');
-  return `
-  <div class="thermal-slip">
-    ${headerBlockHTML()}
-    <p><b>कार्ड क्र:</b> ${g('card')}</p>
-    <p><b>नाव:</b> ${g('name')}</p>
-    <p><b>लिंग:</b> ${g('gender')} <b style="margin-left:8px">वय:</b> ${g('age')}</p>
-    <p><b>पत्ता:</b> ${g('address')}</p>
-    <p><b>मतदार केंद्र:</b> ${g('center')}</p>
-    <div class="text-center mt-1 text-sm">${footerText}</div>
+// Search voter
+function searchVoter(){
+  const q=document.getElementById("searchBox").value.trim().toLowerCase();
+  if(!q)return alert("काहीतरी टाका");
+  const v=voters.find(r=>(r[columnMap.card]||'').toLowerCase().includes(q)||
+                        (r[columnMap.name]||'').toLowerCase().includes(q)||
+                        (r[columnMap.house]||'').toLowerCase().includes(q));
+  if(!v){document.getElementById('resultArea').innerHTML='<div class="text-red-600">जुळणारा मतदार सापडला नाही</div>';return;}
+  lastVoter=v;
+  document.getElementById('resultArea').innerHTML=`
+  <div class="p-3 border rounded text-lg">
+    <b>कार्ड क्र:</b> ${v[columnMap.card]}<br>
+    <b>नाव:</b> ${v[columnMap.name]}<br>
+    <b>लिंग:</b> ${v[columnMap.gender]} <b>वय:</b> ${v[columnMap.age]}<br>
+    <b>पत्ता:</b> ${v[columnMap.address]}<br>
+    <b>मतदान केंद्र:</b> ${v[columnMap.center]}<br>
   </div>`;
 }
 
-function searchVoter(){
-  const q = document.getElementById("searchBox").value.trim().toLowerCase();
-  if(!q) return alert("Type something first");
-
-  let found = voters.find(v => (v[columnMap.card]||'').toLowerCase().includes(q)
-                             || (v[columnMap.name]||'').toLowerCase().includes(q)
-                             || (v[columnMap.house]||'').toLowerCase().includes(q));
-
-  if(!found){ document.getElementById('resultArea').innerHTML = `<div class="p-3 bg-red-50 text-red-600 rounded">No match for ${esc(q)}</div>`; return; }
-
-  renderVoterWithFamily(found);
-}
-
-function renderVoterWithFamily(voter){
-  const house = voter[columnMap.house] || '';
-  const fam = house ? voters.filter(v => (v[columnMap.house]||'').trim()===house.trim()) : [];
-  let html = renderSlip(voter);
-  if(fam.length>1){
-    html += `<div class="p-3 bg-gray-50 rounded mt-3"><b>कुटुंब (${esc(house)}) — ${fam.length} जण</b><ul class="mt-2 text-sm space-y-1">`;
-    fam.forEach(f=>{
-      html += `<li class="flex justify-between"><span>${esc(f[columnMap.name])}</span>
-               <button class="bg-indigo-600 text-white text-xs px-2 py-1 rounded" onclick='printSingle(${JSON.stringify(f)})'>Print</button></li>`;
-    });
-    html += `</ul><button onclick='printFamily("${house}")' class="mt-3 w-full bg-green-600 text-white px-3 py-2 rounded">🖨️ Print Family (${fam.length})</button></div>`;
-  }
-  document.getElementById("resultArea").innerHTML = html;
-}
-
-function showFamilySearch(){
-  const houses = [...new Set(voters.map(v=>v[columnMap.house]).filter(Boolean))];
-  let html = `<div class='p-3 bg-gray-50 rounded'><b>Total Houses:</b> ${houses.length}</div>`;
-  html += `<input id='houseInput' class='border rounded px-3 py-2 w-full mt-2' placeholder='घर क्र टाका'/>`;
-  html += `<button onclick='familySearchGo()' class='mt-2 bg-blue-600 text-white px-3 py-2 rounded w-full'>Search Family</button>`;
-  document.getElementById("resultArea").innerHTML = html;
-}
-
-function familySearchGo(){
-  const val = document.getElementById('houseInput').value.trim();
-  if(!val) return;
-  const fam = voters.filter(v=> (v[columnMap.house]||'').trim()===val.trim());
-  if(fam.length===0){ document.getElementById('resultArea').innerHTML='<div class="p-3 bg-red-50 text-red-600 rounded">No family found</div>'; return; }
-  let html = `<div class="mb-3 font-semibold">घर क्र: ${esc(val)} (${fam.length} सदस्य)</div>`;
-  fam.forEach(f=> html += renderSlip(f));
-  html += `<button onclick='printFamily("${val}")' class='mt-2 bg-green-600 text-white px-3 py-2 rounded w-full'>🖨️ Print Family</button>`;
-  document.getElementById('resultArea').innerHTML = html;
-}
-
-function printSingle(row){
-  document.getElementById("printContainer").innerHTML = renderSlip(row);
-  window.print();
-}
-
-function printFamily(house){
-  const fam = voters.filter(v=> (v[columnMap.house]||'').trim()===house.trim());
-  const html = fam.map(renderSlip).join("");
-  const container = document.getElementById("printContainer");
-  container.innerHTML = html; container.style.display='block';
-  window.print();
-}
-
+// Connect to thermal printer
 async function connectSerial(){
-  if(!('serial' in navigator)){ alert('Use Chrome for Web Serial'); return; }
-  port = await navigator.serial.requestPort();
-  await port.open({ baudRate:19200 });
-  writer = port.writable.getWriter();
-  alert('Printer connected');
+  if(!('serial' in navigator)){alert('Chrome Desktop वापरा');return;}
+  try{
+    port=await navigator.serial.requestPort();
+    await port.open({baudRate:19200});
+    writer=port.writable.getWriter();
+    alert('✅ प्रिंटर जोडला गेला!');
+  }catch(e){alert('❌ '+e.message);}
 }
 
-async function printFamilySerial(){
-  if(!port){ alert('Connect printer first'); return; }
-  const textEncoder = new TextEncoder();
-  const house = prompt("Enter house no for serial print:");
-  if(!house) return;
-  const fam = voters.filter(v=> (v[columnMap.house]||'').trim()===house.trim());
-  for(const f of fam){
-    const lines = [
-      headerText,
-      `कार्ड क्र: ${f[columnMap.card]||''}`,
-      `नाव: ${f[columnMap.name]||''}`,
-      `लिंग: ${f[columnMap.gender]||''} वय: ${f[columnMap.age]||''}`,
-      `पत्ता: ${f[columnMap.address]||''}`,
-      `मतदार केंद्र: ${f[columnMap.center]||''}`,
-      footerText,"\n\n"
-    ];
-    await writer.write(textEncoder.encode(lines.join("\n")));
+// Print slip as image (Marathi + header + logo)
+async function printSlipImage(){
+  if(!writer){alert('प्रिंटर आधी जोडा');return;}
+  if(!lastVoter){alert('मतदार शोधा आधी');return;}
+
+  const canvas=document.getElementById('slipCanvas');
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle="#fff";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  const img = new Image();
+  img.src = './header.png';
+  img.onload = async () => {
+    const imgWidth = canvas.width;
+    const imgHeight = (img.height / img.width) * imgWidth;
+    ctx.drawImage(img, 0, 0, imgWidth, imgHeight);
+
+    let y = imgHeight + 10;
+
+    ctx.fillStyle="#000";
+    ctx.font="bold 28px Noto Sans Devanagari";
+    ctx.textAlign="center";
+    ctx.fillText("महाराष्ट्र राज्य निवडणूक आयोग", canvas.width/2, y + 30);
+    y += 60;
+
+    ctx.font="bold 22px Noto Sans Devanagari";
+    ctx.textAlign="left";
+    const v=lastVoter;
+    ctx.fillText(`कार्ड क्र: ${v[columnMap.card]||''}`, 10, y); y+=32;
+    ctx.fillText(`नाव: ${v[columnMap.name]||''}`, 10, y); y+=32;
+    ctx.fillText(`लिंग: ${v[columnMap.gender]||''}   वय: ${v[columnMap.age]||''}`, 10, y); y+=32;
+    ctx.fillText(`पत्ता: ${v[columnMap.address]||''}`, 10, y); y+=32;
+    ctx.fillText(`मतदान केंद्र: ${v[columnMap.center]||''}`, 10, y); y+=40;
+
+    ctx.textAlign="center";
+    ctx.font="bold 22px Noto Sans Devanagari";
+    ctx.fillText("आपला मत हा आपला अधिकार आहे", canvas.width/2, y);
+
+    const imgData=ctx.getImageData(0,0,canvas.width,canvas.height);
+    const bw=toMonochrome(imgData);
+    const bytes=bitmapToEscPos(bw,canvas.width,canvas.height);
+
+    const enc=new Uint8Array(bytes);
+    await writer.write(enc);
+    alert("✅ Marathi Slip with Logo Printed!");
+  };
+}
+
+// Convert image to monochrome
+function toMonochrome(imgData){
+  const pixels=[];
+  for(let i=0;i<imgData.data.length;i+=4){
+    const avg=(imgData.data[i]+imgData.data[i+1]+imgData.data[i+2])/3;
+    pixels.push(avg<128?1:0);
   }
-  alert('Sent family slips to printer');
+  return pixels;
 }
 
-function printVisibleSlips(){
-  window.print();
+// Convert bitmap to ESC/POS bytes
+function bitmapToEscPos(pixels,width,height){
+  const ESC=0x1B, GS=0x1D;
+  const bytes=[];
+  bytes.push(ESC,0x40);
+  for(let y=0;y<height;y+=24){
+    bytes.push(ESC,0x2A,33,width&0xFF,(width>>8)&0xFF);
+    for(let x=0;x<width;x++){
+      for(let k=0;k<3;k++){
+        let slice=0;
+        for(let b=0;b<8;b++){
+          const yy=y+k*8+b;
+          const idx=yy*width+x;
+          if(yy<height && pixels[idx]) slice|=(0x80>>b);
+        }
+        bytes.push(slice);
+      }
+    }
+    bytes.push(10);
+  }
+  bytes.push(GS,0x56,0x00);
+  return bytes;
 }
-
-if('serviceWorker' in navigator) navigator.serviceWorker.register('service-worker.js');
 </script>
 </body>
 </html>
